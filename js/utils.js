@@ -29,6 +29,13 @@ const Utils = {
       .replace(/'/g, '&#39;');
   },
 
+  // Valida identificadores de registro usados em handlers inline (onclick="...('id')").
+  // Atenção: escapeHtml NÃO protege contexto JavaScript dentro de atributos, pois o
+  // navegador decodifica &#39; de volta para ' antes de executar o handler.
+  isSafeId(id) {
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+  },
+
   // Converte string para número (suporta formato BR 1.000,00 e formato US 1000.00)
   parseNum(s) {
     if (s === undefined || s === null || s === '') return 0;

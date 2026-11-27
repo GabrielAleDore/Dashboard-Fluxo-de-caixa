@@ -78,7 +78,7 @@ const App = {
     const syncBtn = document.getElementById('btn-sync-drive');
     const bar = document.getElementById('loading-bar');
 
-    if (!State.driveApiUrl || State.driveApiUrl.trim() === '') {
+    if (!State.apiUrl || State.apiUrl.trim() === '') {
       State.fileMetadata.syncStatus = 'error';
       State.fileMetadata.errorMessage = 'A URL da API do Google Apps Script não foi configurada.';
       HeaderComponent.updateSyncBadge();
@@ -98,30 +98,14 @@ const App = {
     if (bar) bar.style.width = '30%';
 
     try {
-      const url = new URL(State.driveApiUrl);
-      url.searchParams.set('_t', Date.now().toString());
-      if (force) {
-        url.searchParams.set('force', 'true');
-      }
-      const requestUrl = url.toString();
-
-      const response = await fetch(requestUrl, {
-        method: 'GET',
-        headers: { 'Accept': 'application/json' },
-        cache: 'no-store',
-        redirect: 'follow'
-      });
-
-      if (!response.ok) {
-        throw new Error(`Falha na requisição HTTP: ${response.status} ${response.statusText}`);
-      }
+      const json = await Api.call('GET_DATA', { force });
 
       // 70% na receção do JSON
       if (bar) bar.style.width = '70%';
-      const json = await response.json();
 
-      if (json.status !== 'success') {
-        throw new Error(json.message || 'Erro retornado pelo Google Apps Script / SWRural.');
+      // O servidor é a fonte da verdade sobre nome e papel do usuário
+      if (json.user) {
+        State.currentUser = Object.assign({}, State.currentUser, json.user);
       }
 
       // Validação temporal e cálculo de defasagem (horas e dias de atraso)
@@ -161,8 +145,8 @@ const App = {
         }
       });
 
-      // Normaliza e anexa os lançamentos manuais
-      const manualParsed = State.manualEntries.map(m => {
+      // Normaliza e anexa os lançamentos manuais (IDs fora do padrão são descartados: defesa contra injeção)
+      const manualParsed = State.manualEntries.filter(m => m && Utils.isSafeId(m.id) && Utils.parseDate(m.vencimento)).map(m => {
         const venc = State.dateOverrides[m.id] ? Utils.parseDate(State.dateOverrides[m.id]) : Utils.parseDate(m.vencimento);
         const emissao = m.emissao ? Utils.parseDate(m.emissao) : new Date();
         return {
@@ -222,7 +206,13 @@ const App = {
       return false;
     }
 
+    if (!this.ensureCanEdit()) return false;
+
     const record = State.allData.find(r => r.id === recordId);
+    const previous = record ? { vencimento: record.vencimento, isReprogrammed: record.isReprogrammed } : null;
+    const hadOverride = Object.prototype.hasOwnProperty.call(State.dateOverrides, recordId);
+    const previousOverride = State.dateOverrides[recordId];
+
     if (record) {
       record.vencimento = newDate;
       record.isReprogrammed = true;
@@ -234,32 +224,39 @@ const App = {
 
     // Persiste no Google Apps Script de forma assíncrona
     try {
-      const response = await fetch(State.driveApiUrl, {
-        method: 'POST',
-        // Evita CORS preflight usando text/plain
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'SAVE_DATE_OVERRIDE',
-          payload: {
-            id: recordId,
-            newDate: newDateStr
-          }
-        }),
-        redirect: 'follow'
-      });
-
-      const result = await response.json();
-      if (result.status === 'success') {
-        this.showToast('Data reprogramada e salva no Drive com sucesso!', 'success');
-        return true;
-      } else {
-        throw new Error(result.message || 'Erro retornado pela API.');
-      }
+      await Api.call('SAVE_DATE_OVERRIDE', { id: recordId, newDate: newDateStr });
+      this.showToast('Data reprogramada e salva no Drive com sucesso!', 'success');
+      return true;
     } catch (err) {
       console.error('Erro ao salvar reprogramação de data no Google Drive:', err);
-      this.showToast('Reprogramado em memória, mas houve falha ao salvar na nuvem: ' + err.message, 'warning');
+      if (this.isServerRejection(err)) {
+        // O servidor recusou a alteração: desfaz a atualização otimista
+        if (record && previous) Object.assign(record, previous);
+        if (hadOverride) State.dateOverrides[recordId] = previousOverride;
+        else delete State.dateOverrides[recordId];
+        this.applyFilters();
+        this.showToast('Reprogramação não salva: ' + err.message, 'error');
+      } else {
+        this.showToast('Reprogramado em memória, mas houve falha ao salvar na nuvem: ' + err.message, 'warning');
+      }
       return false;
     }
+  },
+
+  /**
+   * Erro em que o servidor respondeu recusando a operação (não é falha de rede)
+   */
+  isServerRejection(err) {
+    return err instanceof ApiError && err.code !== 'NETWORK';
+  },
+
+  /**
+   * Bloqueia edições para perfis somente leitura (o servidor também valida)
+   */
+  ensureCanEdit() {
+    if (AuthComponent.canEdit()) return true;
+    this.showToast('Seu perfil é somente leitura e não pode alterar dados.', 'error');
+    return false;
   },
 
   /**
@@ -267,6 +264,7 @@ const App = {
    */
   async saveManualEntry(entryData) {
     if (!entryData || !entryData.vencimento) return false;
+    if (!this.ensureCanEdit()) return false;
 
     const id = `manual_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const vencimentoDate = Utils.parseDate(entryData.vencimento);
@@ -309,27 +307,19 @@ const App = {
     };
 
     try {
-      const response = await fetch(State.driveApiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'ADD_MANUAL_ENTRY',
-          payload: payloadBackend
-        }),
-        redirect: 'follow'
-      });
-
-      const result = await response.json();
-      if (result.status === 'success') {
-        State.manualEntries.push(payloadBackend);
-        this.showToast('Lançamento salvo com sucesso no Google Drive!', 'success');
-        return true;
-      } else {
-        throw new Error(result.message || 'Erro retornado pela API.');
-      }
+      const result = await Api.call('ADD_MANUAL_ENTRY', payloadBackend);
+      State.manualEntries.push(result.entry || payloadBackend);
+      this.showToast('Lançamento salvo com sucesso no Google Drive!', 'success');
+      return true;
     } catch (err) {
       console.error('Erro ao salvar lançamento manual no Google Drive:', err);
-      this.showToast('Lançamento adicionado na sessão, mas falhou ao persistir na nuvem: ' + err.message, 'warning');
+      if (this.isServerRejection(err)) {
+        State.allData = State.allData.filter(r => r.id !== id);
+        this.loadData(State.allData);
+        this.showToast('Lançamento não salvo: ' + err.message, 'error');
+      } else {
+        this.showToast('Lançamento adicionado na sessão, mas falhou ao persistir na nuvem: ' + err.message, 'warning');
+      }
       return false;
     }
   },
@@ -342,6 +332,12 @@ const App = {
 
     const recordIndex = State.allData.findIndex(r => r.id === recordId);
     if (recordIndex === -1) return false;
+    if (!this.ensureCanEdit()) return false;
+
+    // Snapshot para desfazer caso o servidor recuse a exclusão
+    const removedRecord = State.allData[recordIndex];
+    const previousManualEntries = (State.manualEntries || []).slice();
+    const previousOverride = State.dateOverrides ? State.dateOverrides[recordId] : undefined;
 
     // Atualização otimista em memória
     State.allData.splice(recordIndex, 1);
@@ -353,26 +349,22 @@ const App = {
     this.showToast('Excluindo lançamento da nuvem...', 'info');
 
     try {
-      const response = await fetch(State.driveApiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'DELETE_MANUAL_ENTRY',
-          payload: { id: recordId }
-        }),
-        redirect: 'follow'
-      });
-
-      const result = await response.json();
-      if (result.status === 'success') {
-        this.showToast('Lançamento manual excluído com sucesso!', 'success');
-        return true;
-      } else {
-        throw new Error(result.message || 'Erro retornado pela API.');
-      }
+      await Api.call('DELETE_MANUAL_ENTRY', { id: recordId });
+      this.showToast('Lançamento manual excluído com sucesso!', 'success');
+      return true;
     } catch (err) {
       console.error('Erro ao excluir lançamento manual no Google Drive:', err);
-      this.showToast('Lançamento removido da sessão, mas não foi possível sincronizar na nuvem: ' + err.message, 'warning');
+      if (this.isServerRejection(err) && err.code !== 'NOT_FOUND') {
+        State.allData.splice(recordIndex, 0, removedRecord);
+        State.manualEntries = previousManualEntries;
+        if (previousOverride !== undefined) State.dateOverrides[recordId] = previousOverride;
+        this.loadData(State.allData);
+        this.showToast('Exclusão não realizada: ' + err.message, 'error');
+      } else if (err.code === 'NOT_FOUND') {
+        this.showToast('Este lançamento já havia sido excluído na nuvem.', 'info');
+      } else {
+        this.showToast('Lançamento removido da sessão, mas não foi possível sincronizar na nuvem: ' + err.message, 'warning');
+      }
       return false;
     }
   },

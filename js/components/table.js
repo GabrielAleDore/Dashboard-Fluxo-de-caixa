@@ -202,7 +202,7 @@ const TableComponent = {
       manualBadge = `<span class="manual-badge" title="Lançamento manual incluído na aplicação">Manual</span>`;
     }
 
-    const safeId = Utils.escapeHtml(r.id);
+    const safeId = Utils.isSafeId(r.id) ? r.id : ''; // só IDs no padrão seguro entram em handlers inline
     const safeParcela = Utils.escapeHtml(r.parcela || '—');
     const safeParcelaTitle = Utils.escapeHtml(r.parcela || '');
     const safeCredor = Utils.escapeHtml(r.credor || '');
@@ -249,7 +249,7 @@ const TableComponent = {
 
     const currentVencStr = Utils.toInputDate(record.vencimento);
     const origVencStr = record.originalVencimento ? Utils.formatDateBR(record.originalVencimento) : Utils.formatDateBR(record.vencimento);
-    const safeId = Utils.escapeHtml(record.id);
+    const safeId = Utils.isSafeId(record.id) ? record.id : ''; // só IDs no padrão seguro entram em handlers inline
     const safeCredor = Utils.escapeHtml(record.credor);
     const safeParcela = Utils.escapeHtml(record.parcela || '—');
     const safeOrigVencStr = Utils.escapeHtml(origVencStr);
@@ -433,7 +433,7 @@ const TableComponent = {
     const tipoLabel = isReceber ? 'Contas a Receber (Entrada)' : 'Contas a Pagar (Saída)';
     const vencStr = Utils.formatDateBR(record.vencimento);
 
-    const safeId = Utils.escapeHtml(recordId);
+    const safeId = Utils.isSafeId(recordId) ? recordId : ''; // só IDs no padrão seguro entram em handlers inline
     const safeCredor = Utils.escapeHtml(record.credor);
     const safeParcela = Utils.escapeHtml(record.parcela || '—');
 

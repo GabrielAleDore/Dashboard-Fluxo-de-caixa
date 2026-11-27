@@ -332,13 +332,14 @@ const HeaderComponent = {
     `;
 
     if (filtered.length === 0) {
-      html += `<div class="combobox-empty">Nenhum resultado encontrado para "${filterTerm}"</div>`;
+      html += `<div class="combobox-empty">Nenhum resultado encontrado para "${Utils.escapeHtml(filterTerm)}"</div>`;
     } else {
       filtered.forEach(c => {
         const isSelected = State.selectedCredor === c;
+        const safeC = Utils.escapeHtml(c);
         html += `
-          <div class="combobox-item ${isSelected ? 'selected' : ''}" data-value="${c}" title="${c}">
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${c}</span>
+          <div class="combobox-item ${isSelected ? 'selected' : ''}" data-value="${safeC}" title="${safeC}">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeC}</span>
             ${isSelected ? '<span class="item-check">✓</span>' : ''}
           </div>
         `;
