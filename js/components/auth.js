@@ -1,118 +1,103 @@
 /**
  * AUTH COMPONENT
- * Gerencia a autenticação client-side sem banco de dados, persistência de sessão e proteção de rota da SPA
+ * Autenticação validada no servidor (Google Apps Script). O navegador apenas guarda
+ * o token assinado emitido pelo backend; nenhuma senha ou hash fica no front-end.
+ * O conteúdo do token é lido aqui só para exibição e expiração — quem garante a
+ * autenticidade é o servidor, que verifica a assinatura HMAC em toda requisição.
  */
 
 const AuthComponent = {
   STORAGE_KEY: 'fc_auth_token',
-  ATTEMPTS_KEY: 'fc_auth_attempts',
-  LOCKOUT_KEY: 'fc_auth_lockout',
+  LEGACY_KEYS: ['fc_auth_attempts', 'fc_auth_lockout'],
+  lockoutUntil: 0,
+  _expiring: false,
 
   /**
-   * Calcula o hash SHA-256 no navegador usando a API nativa Web Crypto
+   * Retorna o token bruto armazenado (sessionStorage tem prioridade)
    */
-  async computeHash(password) {
-    const salt = (typeof AuthConfig !== 'undefined' && AuthConfig.salt) ? AuthConfig.salt : '';
-    const enc = new TextEncoder();
-    const data = enc.encode(salt + password);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  },
-
-  /**
-   * Gera um token de sessão assinado para persistência
-   */
-  createSessionToken(user, isPersistent) {
-    const payload = {
-      u: user.username,
-      d: user.displayName,
-      r: user.role || 'user',
-      p: isPersistent,
-      t: Date.now()
-    };
-    return btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
-  },
-
-  /**
-   * Lê e valida o token de sessão ativo contra a lista oficial de usuários
-   */
-  getSession() {
-    const rawToken = sessionStorage.getItem(this.STORAGE_KEY) || localStorage.getItem(this.STORAGE_KEY);
-    if (!rawToken) return null;
-
+  getToken() {
     try {
-      const decoded = JSON.parse(decodeURIComponent(escape(atob(rawToken))));
-      if (!decoded || !decoded.u) return null;
-
-      // Valida se o usuário ainda existe na configuração
-      const validUser = AuthConfig.users.find(u => u.username.toLowerCase() === decoded.u.toLowerCase());
-      if (!validUser) {
-        this.logout();
-        return null;
-      }
-
-      return {
-        username: validUser.username,
-        displayName: validUser.displayName,
-        role: validUser.role || 'user',
-        isPersistent: decoded.p
-      };
+      return sessionStorage.getItem(this.STORAGE_KEY) || localStorage.getItem(this.STORAGE_KEY);
     } catch (e) {
-      this.logout();
       return null;
     }
   },
 
   /**
-   * Verifica se o usuário atual está autenticado
+   * Decodifica o payload do token (base64url) sem validar a assinatura
    */
+  decodeToken(token) {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 2) return null;
+    try {
+      const b64 = parts[0].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '==='.slice((b64.length + 3) % 4);
+      const bytes = Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch (e) {
+      return null;
+    }
+  },
+
+  /**
+   * Lê a sessão local. Tokens no formato antigo (v2.x) ou expirados são descartados.
+   */
+  getSession() {
+    const token = this.getToken();
+    if (!token) return null;
+
+    const payload = this.decodeToken(token);
+    if (!payload || !payload.u || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
+      this.clearSession();
+      return null;
+    }
+
+    return {
+      username: payload.u,
+      displayName: payload.n || payload.u,
+      role: payload.r || 'user',
+      expiresAt: payload.exp
+    };
+  },
+
   isAuthenticated() {
     return Boolean(this.getSession());
   },
 
-  /**
-   * Obtém os dados do usuário autenticado
-   */
   getCurrentUser() {
     return this.getSession();
   },
 
-  /**
-   * Verifica se o sistema está em cooldown por excesso de tentativas
-   */
+  canEdit() {
+    const user = this.getSession();
+    return Boolean(user && user.role !== 'viewer');
+  },
+
+  storeSession(token, remember) {
+    this.clearSession();
+    if (remember) {
+      localStorage.setItem(this.STORAGE_KEY, token);
+    } else {
+      sessionStorage.setItem(this.STORAGE_KEY, token);
+    }
+  },
+
+  clearSession() {
+    try {
+      localStorage.removeItem(this.STORAGE_KEY);
+      sessionStorage.removeItem(this.STORAGE_KEY);
+      // Remove chaves da autenticação client-side antiga (v2.8)
+      this.LEGACY_KEYS.forEach(k => sessionStorage.removeItem(k));
+    } catch (e) { /* armazenamento indisponível */ }
+  },
+
   getLockoutRemainingSeconds() {
-    const lockoutUntil = parseInt(sessionStorage.getItem(this.LOCKOUT_KEY) || '0', 10);
-    const remaining = Math.ceil((lockoutUntil - Date.now()) / 1000);
+    const remaining = Math.ceil((this.lockoutUntil - Date.now()) / 1000);
     return remaining > 0 ? remaining : 0;
   },
 
   /**
-   * Registra falha de login e aplica cooldown se necessário
-   */
-  recordFailedAttempt() {
-    const maxAttempts = (typeof AuthConfig !== 'undefined' && AuthConfig.maxFailedAttempts) ? AuthConfig.maxFailedAttempts : 5;
-    const cooldownSecs = (typeof AuthConfig !== 'undefined' && AuthConfig.cooldownSeconds) ? AuthConfig.cooldownSeconds : 30;
-
-    let attempts = parseInt(sessionStorage.getItem(this.ATTEMPTS_KEY) || '0', 10) + 1;
-    sessionStorage.setItem(this.ATTEMPTS_KEY, attempts.toString());
-
-    if (attempts >= maxAttempts) {
-      const lockoutUntil = Date.now() + (cooldownSecs * 1000);
-      sessionStorage.setItem(this.LOCKOUT_KEY, lockoutUntil.toString());
-      sessionStorage.setItem(this.ATTEMPTS_KEY, '0');
-      return cooldownSecs;
-    }
-    return 0;
-  },
-
-  clearFailedAttempts() {
-    sessionStorage.removeItem(this.ATTEMPTS_KEY);
-    sessionStorage.removeItem(this.LOCKOUT_KEY);
-  },
-
-  /**
-   * Processa a autenticação do usuário
+   * Autentica no servidor e persiste o token assinado
    */
   async login(username, password, rememberMe = false) {
     const cleanUser = String(username || '').trim().toLowerCase();
@@ -127,45 +112,46 @@ const AuthComponent = {
       throw new Error(`Muitas tentativas incorretas. Aguarde ${lockout} segundos.`);
     }
 
-    const user = AuthConfig.users.find(u => u.username.toLowerCase() === cleanUser);
-    if (!user) {
-      const wait = this.recordFailedAttempt();
-      if (wait > 0) throw new Error(`Muitas tentativas incorretas. Aguarde ${wait} segundos.`);
-      throw new Error('Usuário ou senha inválidos.');
+    try {
+      const result = await Api.call('LOGIN', {
+        username: cleanUser,
+        password: cleanPass,
+        remember: Boolean(rememberMe)
+      }, { auth: false });
+
+      this.lockoutUntil = 0;
+      this.storeSession(result.token, rememberMe);
+      return this.getSession();
+    } catch (err) {
+      if (err.code === 'RATE_LIMITED' && err.details && err.details.retryAfter) {
+        this.lockoutUntil = Date.now() + err.details.retryAfter * 1000;
+      }
+      throw err;
     }
-
-    const computedHash = await this.computeHash(cleanPass);
-    if (computedHash !== user.passwordHash) {
-      const wait = this.recordFailedAttempt();
-      if (wait > 0) throw new Error(`Muitas tentativas incorretas. Aguarde ${wait} segundos.`);
-      throw new Error('Usuário ou senha inválidos.');
-    }
-
-    // Sucesso: limpa tentativas e persiste sessão
-    this.clearFailedAttempts();
-    const token = this.createSessionToken(user, rememberMe);
-
-    if (rememberMe) {
-      localStorage.setItem(this.STORAGE_KEY, token);
-      sessionStorage.removeItem(this.STORAGE_KEY);
-    } else {
-      sessionStorage.setItem(this.STORAGE_KEY, token);
-      localStorage.removeItem(this.STORAGE_KEY);
-    }
-
-    return user;
   },
 
   /**
-   * Encerra a sessão e retorna à tela de bloqueio
+   * Encerra a sessão e retorna à tela de login
    */
   logout() {
-    localStorage.removeItem(this.STORAGE_KEY);
-    sessionStorage.removeItem(this.STORAGE_KEY);
+    this.clearSession();
     if (typeof State !== 'undefined') {
       State.currentUser = null;
     }
     window.location.reload();
+  },
+
+  /**
+   * Chamado pela camada de API quando o servidor recusa o token
+   */
+  handleSessionExpired() {
+    if (this._expiring) return;
+    this._expiring = true;
+    this.clearSession();
+    if (typeof App !== 'undefined' && App.showToast) {
+      App.showToast('Sua sessão expirou. Faça login novamente.', 'warning');
+    }
+    setTimeout(() => window.location.reload(), 1500);
   },
 
   /**
@@ -246,7 +232,7 @@ const AuthComponent = {
           </form>
 
           <div class="auth-footer">
-            <span>🔒 Acesso restrito e criptografado</span>
+            <span>🔒 Acesso restrito · validado no servidor</span>
           </div>
         </div>
       </div>
@@ -269,7 +255,8 @@ const AuthComponent = {
       if (submitBtn) {
         submitBtn.disabled = true;
       }
-      setTimeout(() => this.checkCooldownUI(), 1000);
+      clearTimeout(this._cooldownTimer);
+      this._cooldownTimer = setTimeout(() => this.checkCooldownUI(), 1000);
     } else {
       if (submitBtn) submitBtn.disabled = false;
       if (errorBox && errorBox.textContent.includes('bloqueado')) {
@@ -291,6 +278,7 @@ const AuthComponent = {
       if (toggleBtn) toggleBtn.textContent = '👁️';
     }
   },
+
 
   async handleSubmit() {
     const userEl = document.getElementById('auth-username');

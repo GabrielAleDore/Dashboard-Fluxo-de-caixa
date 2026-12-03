@@ -5,6 +5,36 @@ Todas as alterações notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado no [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/)
 e este projeto adere ao [Versionamento Semântico (SemVer)](https://semver.org/lang/pt-BR/).
 
+## [3.1.0] - 2026-11-27
+
+> ⚠️ **Atualização incompatível com a v2.8**: o front-end e o Google Apps Script precisam ser publicados juntos, e os usuários precisam ser recadastrados no Apps Script (ver `DOCUMENTACAO_TECNICA.md`, seção 9).
+
+### Segurança
+- **Autenticação movida para o servidor (Google Apps Script)**:
+  - O login agora é validado pelo `Code.gs`, que emite um token de sessão assinado com HMAC-SHA256 (12 horas, ou 30 dias com *"Lembrar meu acesso"*).
+  - **Toda** leitura e escrita de dados exige token válido. Antes, a URL do Web App entregava o CSV completo a qualquer pessoa e aceitava gravações anônimas.
+  - O `doGet` público passou a responder apenas uma verificação de saúde, sem dados financeiros.
+  - Senhas armazenadas com PBKDF2-HMAC-SHA256 (3.000 iterações, sal aleatório por usuário) em *Script Properties*, fora do repositório e do navegador.
+  - Bloqueio de 5 minutos após 5 tentativas incorretas, aplicado no servidor por usuário (antes era em `sessionStorage` e podia ser contornado).
+  - Revogação de sessões: trocar a senha invalida os tokens antigos do usuário; `revogarTodasAsSessoes()` desconecta todos.
+  - Novo perfil `viewer` (somente leitura), além de `admin` e `user`.
+- **Removidos do repositório** `js/auth-config.js` (hashes e senha inicial em texto) e `scripts/criar_usuario.js`. Usuários agora são gerenciados por funções no editor do Apps Script.
+- **Correção de XSS armazenado** no combobox de credores (`HeaderComponent.renderDropdown`): nomes de credor e termo de busca passaram a ser escapados.
+- **Correção de injeção via `onclick` inline**: `escapeHtml` não protege strings JavaScript dentro de atributos. IDs de registros agora são validados (`Utils.isSafeId`) no cliente e no servidor antes de entrar em handlers inline.
+- **Validação de entrada no servidor**: lançamentos manuais aceitam apenas campos conhecidos, com datas, valores e tamanhos de texto validados. Erros inesperados não expõem detalhes internos.
+- **Content-Security-Policy** restringindo origens de scripts, estilos, fontes e conexões, e **Subresource Integrity (SRI)** nas bibliotecas do CDN (Chart.js, ChartDataLabels, PapaParse).
+
+### Corrigido
+- **Gravações concorrentes**: escritas em `ajustes_financeiros.json` agora usam `LockService`, então dois salvamentos simultâneos não se sobrescrevem mais.
+- **Leitura não cria mais arquivos**: carregar os dados não cria mais `ajustes_financeiros.json`, evitando duplicatas por corrida.
+- **Rollback em recusas do servidor**: se o servidor recusar uma reprogramação, inclusão ou exclusão, a alteração otimista é desfeita na tela, em vez de ficar só em memória.
+
+### Adicionado
+- **Trilha de auditoria** (`auditLog` em `ajustes_financeiros.json`): registra quem incluiu, reprogramou ou excluiu cada lançamento (últimos 500 eventos). Lançamentos manuais passam a registrar `createdBy` e `createdAt`.
+- **Módulo `js/api.js`**: cliente único do backend com tratamento padronizado de erros (`ApiError`) e retorno automático ao login quando a sessão expira.
+
+---
+
 ## [2.8.0] - 2026-10-15
 
 ### Adicionado

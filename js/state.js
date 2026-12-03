@@ -4,21 +4,16 @@
  */
 
 const State = {
-  version: '2.8.0',
+  version: '3.1.0',
   currentUser: null,
   allData: [],
   filteredData: [],
 
+  // Endpoint do Google Apps Script. É público, mas desde a v3.1.0 toda leitura e
+  // escrita exige token de sessão assinado pelo servidor (ver google-apps-script/Code.gs).
+  apiUrl: 'https://script.google.com/macros/s/AKfycbztVXzgu6RjW63C34cd8KmhWxEmH7Pmc647t95TlwSrDZrJFK9nNLtyLwN3h0lpHfah0Q/exec',
+
   // Metadados de integração com o Google Drive e saúde do arquivo
-  driveApiUrl: (() => {
-    const saved = localStorage.getItem('fc_drive_api_url');
-    const defaultUrl = 'https://script.google.com/macros/s/AKfycbztVXzgu6RjW63C34cd8KmhWxEmH7Pmc647t95TlwSrDZrJFK9nNLtyLwN3h0lpHfah0Q/exec';
-    if (saved && !saved.includes('AKfycbztVXzgu6RjW63C34cd8KmhWxEmH7Pmc647t95TlwSrDZrJFK9nNLtyLwN3h0lpHfah0Q')) {
-      localStorage.removeItem('fc_drive_api_url');
-      return defaultUrl;
-    }
-    return saved || defaultUrl;
-  })(),
   fileMetadata: {
     fileName: null,
     lastModified: null,

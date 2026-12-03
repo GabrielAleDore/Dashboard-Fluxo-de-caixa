@@ -9,9 +9,10 @@
 - **Arquitetura**: Single Page Application (SPA) Client-Side Modular
 - **Stack Principal**: HTML5, CSS3 Moderno (Vanilla com CSS Variables), JavaScript ES6+ (Sem frameworks pesados)
 - **Bibliotecas Externas**: PapaParse v5.4.1, Chart.js v4.4.0, ChartDataLabels v2.2.0, Google Fonts (Inter & Roboto Mono)
+- **Autenticação**: Server-side no Google Apps Script (token HMAC-SHA256, PBKDF2 para senhas)
 - **Persistência**: LocalStorage (Configurações visuais, preferências de tema e paleta de cores)
-- **Versionamento**: SemVer 2.0.0 (`v2.8.0`), documentado em `CHANGELOG.md`
-- **Mecanismo de Cache**: Versionamento de query string (`?v=2.8.0`)
+- **Versionamento**: SemVer 2.0.0 (`v3.1.0`), documentado em `CHANGELOG.md`
+- **Mecanismo de Cache**: Versionamento de query string (`?v=3.1.0`)
 
 ---
 
@@ -68,7 +69,7 @@ flowchart TD
    - Montagem do layout estrutural via injeção nos contêineres do DOM (`header-container`, `kpi-container`, etc.).
    - Disparo imediato de `App.fetchDriveData()`.
 2. **Sincronização & Processamento (`App.fetchDriveData` / `CsvParser.parse`)**:
-   - Consulta à URL do Google Apps Script (`State.driveApiUrl`).
+   - Chamada autenticada `GET_DATA` ao Google Apps Script (`State.apiUrl`) via `Api.call`.
    - Validação temporal da última modificação do arquivo em relação à data corrente do sistema.
    - Parsing numérico e de datas com suporte a padrões brasileiros (`DD/MM/YYYY` e `1.234,56`).
 3. **Filtragem e Renderização Reativa (`App.applyFilters` / `App.renderAll`)**:
@@ -84,10 +85,8 @@ A estrutura do projeto é rigorosamente modularizada em responsabilidades única
 ```
 ├── index.html                   # Documento raiz principal da aplicação
 ├── dashboard.html               # Espelho de index.html para rotas alternativas
-├── scripts/                     # Utilitários de linha de comando para o administrador
-│   └── criar_usuario.js         # Gerador de hash SHA-256 e snippet de cadastro de usuários
 ├── google-apps-script/          # Backend Serverless Google Drive API
-│   └── Code.gs                  # Web App doGet(): varredura do CSV mais recente e resposta CORS JSON
+│   └── Code.gs                  # API segura: login, tokens assinados, leitura do CSV e ajustes com LockService
 ├── css/                         # Camada de estilos (Design System)
 │   ├── main.css                 # Variáveis CSS, reset, loading bar e layout do dashboard
 │   ├── auth.css                 # Estilos da tela de login fullscreen Agro Dark e glassmorphism
@@ -97,7 +96,7 @@ A estrutura do projeto é rigorosamente modularizada em responsabilidades única
 │   ├── table.css                # Cards de Contas a Receber e Contas a Pagar
 │   └── charts.css               # Gráficos, ferramentas de cores e alças de redimensionamento
 └── js/                          # Camada de lógica e scripts modulares
-    ├── auth-config.js           # Lista de credenciais criptografadas e configurações de segurança
+    ├── api.js                   # Cliente único do backend (POST + token) e tratamento de erros (ApiError)
     ├── app.js                   # Orquestrador central, gatekeeping de acesso e fetchDriveData
     ├── state.js                 # Armazenamento e estado compartilhado (currentUser, fileMetadata)
     ├── csv-parser.js            # Mecanismo de parsing, limpeza e normalização do CSV
@@ -239,25 +238,42 @@ body.light-theme {
 
 ## 7. Persistência de Dados e Estado Local
 
-A aplicação não utiliza cookies ou dados de sessão temporários, garantindo privacidade e integridade:
+A aplicação não utiliza cookies. Preferências e a sessão ficam no armazenamento do navegador:
 
 | Chave `localStorage` | Descrição | Valores Possíveis | Padrão |
 | :--- | :--- | :--- | :--- |
 | `fc_theme` | Tema de interface do usuário | `'dark'` \| `'light'` | `'dark'` |
 | `fc_colunas_color` | Cor das barras de Saídas no gráfico | Código Hexadecimal (`#E74C3C`, etc.) | `'#E74C3C'` |
 | `fc_barras_color` | Cor secundária reservada | Código Hexadecimal | `'#F39C12'` |
+| `fc_auth_token` | Token de sessão assinado pelo servidor (`sessionStorage`, ou `localStorage` com *Lembrar meu acesso*) | `payload.assinatura` | — |
 
 ---
 
 ## 8. Segurança e Tratamento de Exceções
 
-1. **Higienização de Entradas (XSS & Injeção)**:
-   - Os dados do CSV são inseridos na interface através de nós de texto seguros (`textContent`) ou templates interpolados com sanitização de tipos.
-2. **Resiliência a Falhas de Formatação**:
+1. **Autenticação e Autorização (v3.1.0)**:
+   - O login é validado no Google Apps Script. O servidor emite um token `base64url(payload).base64url(HMAC-SHA256)` assinado com um segredo guardado em *Script Properties* (`TOKEN_SECRET`).
+   - Todas as ações de dados (`GET_DATA`, `SAVE_DATE_OVERRIDE`, `ADD_MANUAL_ENTRY`, `DELETE_MANUAL_ENTRY`) são `POST` com o token no corpo. O `doGet` público retorna apenas `{status, service, version}`.
+   - Senhas: PBKDF2-HMAC-SHA256 com sal aleatório por usuário, armazenadas na propriedade `USERS`. Nenhum hash ou senha existe no repositório ou no front-end.
+   - Limite de tentativas no servidor (`CacheService`): 5 falhas bloqueiam o usuário por 5 minutos.
+   - Perfis: `admin` e `user` (leitura e escrita) e `viewer` (somente leitura, validado no servidor).
+   - Revogação: trocar a senha incrementa o `tokenVersion` do usuário; `revogarTodasAsSessoes()` renova o segredo de assinatura.
+   - O payload do token é decodificado no navegador apenas para exibir o nome e checar a expiração. A autenticidade é sempre verificada pelo servidor.
+2. **Higienização de Entradas (XSS & Injeção)**:
+   - Textos vindos do CSV ou da API passam por `Utils.escapeHtml` antes de qualquer `innerHTML`.
+   - IDs usados em handlers `onclick` inline são validados por `Utils.isSafeId` (`^[A-Za-z0-9_-]{1,64}$`), porque `escapeHtml` não protege contexto JavaScript dentro de atributos.
+   - O servidor aceita lançamentos manuais apenas com campos conhecidos, com datas, valores e tamanhos validados.
+   - `Content-Security-Policy` (meta tag) restringe scripts, estilos, fontes e conexões; bibliotecas do CDN carregadas com SRI (`integrity`).
+   - Ao atualizar a versão de alguma biblioteca do CDN, recalcule o hash SRI: `curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A`.
+3. **Resiliência a Falhas de Formatação**:
    - Casos de valores nulos, vazios ou campos textuais em colunas monetárias são neutralizados por `Utils.parseNum` (retornando `0`).
    - Datas com formatos atípicos retornam `null` e não quebram o pipeline de execução.
-3. **Privacidade e Governança**:
-   - Nenhum registro financeiro ou dado pessoal sai do navegador do usuário. Toda a manipulação permanece local na memória RAM do cliente.
+4. **Integridade e Auditoria**:
+   - Escritas em `ajustes_financeiros.json` são serializadas com `LockService` (sem perda por concorrência).
+   - O campo `auditLog` registra usuário, ação, registro e data de cada alteração (últimos 500 eventos).
+   - Se o servidor recusar uma alteração, a atualização otimista é desfeita na interface.
+5. **Privacidade e Governança**:
+   - Os dados financeiros trafegam apenas entre o navegador autenticado e o Google Apps Script (HTTPS). O token de sessão fica em `sessionStorage` (ou em `localStorage` com *"Lembrar meu acesso"*).
 
 ---
 
@@ -276,6 +292,17 @@ Por ser uma aplicação baseada em padrões web padrão, basta servir a pasta ra
   ```
 - **Via VS Code / IDE**:
   - Utilizar a extensão **Live Server** abrindo o arquivo `index.html`.
+
+### Implantação do Backend (Google Apps Script)
+O front-end e o `Code.gs` devem ser publicados **juntos**: a v3.1.0 não é compatível com o backend da v2.8.
+
+1. Em [script.google.com](https://script.google.com), substitua todo o `Code.gs` pelo arquivo `google-apps-script/Code.gs`.
+2. Em **Configurações do projeto > Propriedades do script**, crie `FOLDER_ID` com o ID da pasta do Drive que contém os CSVs.
+3. Cadastre os usuários: edite as senhas em `configurarUsuariosIniciais()` (mínimo de 10 caracteres), selecione essa função e clique em **Executar**. **Depois apague as senhas do código** e salve.
+4. **Implantar > Gerenciar implantações > Editar > Versão: Nova versão** (mantendo *Executar como: Eu* e *Quem tem acesso: Qualquer pessoa*). Editar a implantação existente mantém a mesma URL configurada em `State.apiUrl`.
+5. Publique o front-end.
+
+Administração pelo editor: `criarOuAtualizarUsuario(login, senha, nome, papel)`, `removerUsuario(login)`, `listarUsuarios()`, `revogarSessoes(login)` e `revogarTodasAsSessoes()`.
 
 ### Deploy em Produção
 - O repositório está pronto para deploy contínuo em serviços de hospedagem estática como **GitHub Pages**, **Vercel**, **Cloudflare Pages** ou **Netlify**. Basta configurar a raiz do repositório como diretório de publicação.
